@@ -202,6 +202,13 @@ docker compose up --build
 - FastAPI Backend direct: `http://localhost:8000/docs`
 - Mosquitto MQTT Broker: `mqtt://localhost:1883`
 
+### Option C: Streamlit Community Cloud (`streamlit_app.py`)
+
+For quick one-click cloud Python hosting via `https://share.streamlit.io/deploy`:
+- Repository: `Purushottam179/SmartQ` · Branch: `main` · Main file path: `streamlit_app.py`
+- Or run locally: `streamlit run streamlit_app.py`
+- *Runs on SQLite + Virtual IoT Simulation Mode (set optional `GEMINI_API_KEY` in Streamlit Secrets for live Gemini LLM replies).*
+
 ---
 
 ## 13. Application Screens (Demo Gallery)
