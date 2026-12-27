@@ -1,0 +1,50 @@
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: smartq-mosquitto
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./iot/mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: smartq-backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: sqlite:////app/backend/data/smartq.db
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: 1883
+      SMARTQ_MQTT_ENABLED: "true"
+      CORS_ORIGINS: '["http://localhost:8080","http://127.0.0.1:8080","http://localhost:5173","http://127.0.0.1:5173"]'
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
+      IOT_INGEST_API_KEY: ${IOT_INGEST_API_KEY:-}
+      SMARTQ_BOOTSTRAP_ADMIN_USER: ${SMARTQ_BOOTSTRAP_ADMIN_USER:-}
+      SMARTQ_BOOTSTRAP_ADMIN_PASSWORD: ${SMARTQ_BOOTSTRAP_ADMIN_PASSWORD:-}
+      SMARTQ_BOOTSTRAP_MANAGER_USER: ${SMARTQ_BOOTSTRAP_MANAGER_USER:-}
+      SMARTQ_BOOTSTRAP_MANAGER_PASSWORD: ${SMARTQ_BOOTSTRAP_MANAGER_PASSWORD:-}
+      SMARTQ_BOOTSTRAP_OPERATOR_USER: ${SMARTQ_BOOTSTRAP_OPERATOR_USER:-}
+      SMARTQ_BOOTSTRAP_OPERATOR_PASSWORD: ${SMARTQ_BOOTSTRAP_OPERATOR_PASSWORD:-}
+    volumes:
+      - smartq_sqlite_data:/app/backend/data
+    depends_on:
+      - mosquitto
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: smartq-frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  smartq_sqlite_data:

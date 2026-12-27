@@ -1,0 +1,36 @@
+{
+  "model_name": "RandomForestRegressor",
+  "model_maturity": "experimental",
+  "is_experimental": true,
+  "data_regime": "experimental_bootstrap",
+  "real_samples_count": 0,
+  "min_real_samples_required": 30,
+  "total_training_rows": 2400,
+  "mae_minutes": 1.002,
+  "rmse_minutes": 1.718,
+  "r2_score": 0.99,
+  "residual_std_minutes": 1.714,
+  "candidate_benchmarks": {
+    "RandomForestRegressor": {
+      "mae": 1.002,
+      "rmse": 1.718,
+      "r2": 0.99,
+      "residual_std": 1.714
+    },
+    "GradientBoostingRegressor": {
+      "mae": 0.946,
+      "rmse": 1.754,
+      "r2": 0.989,
+      "residual_std": 1.748
+    },
+    "Ridge": {
+      "mae": 0.933,
+      "rmse": 1.866,
+      "r2": 0.988,
+      "residual_std": 1.859
+    }
+  },
+  "trained_at": "2026-12-25T15:13:43.454393+00:00",
+  "surge_accuracy_pct": 91.2,
+  "surge_f1_weighted": 0.913
+}
