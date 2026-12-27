@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
+import sys
 from typing import Any, Dict, Optional
 
 import joblib
 import numpy as np
 import pandas as pd
 
+SRC_DIR = Path(__file__).resolve().parent
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
 from features import engineer_feature_frame
 
 
+logger = logging.getLogger("smartq.ml")
 ML_DIR = Path(__file__).resolve().parents[1]
 ARTIFACTS_DIR = ML_DIR / "artifacts"
 WAIT_MODEL_PATH = ARTIFACTS_DIR / "wait_time_model.joblib"
@@ -33,24 +40,61 @@ class WaitTimePredictor:
         self.wait_bundle: Optional[Dict[str, Any]] = None
         self.surge_pipeline: Any = None
         self.metadata: Dict[str, Any] = {}
+        self._rebuild_attempted: bool = False
         self.reload()
 
-    def reload(self) -> None:
+    def _try_load_artifacts(self) -> bool:
+        """Load persisted joblib bundles; returns False if an artifact is missing or incompatible."""
+        load_failed = False
+
         if WAIT_MODEL_PATH.exists():
-            self.wait_bundle = joblib.load(WAIT_MODEL_PATH)
+            try:
+                self.wait_bundle = joblib.load(WAIT_MODEL_PATH)
+            except Exception as exc:
+                logger.warning("Failed to load wait_time_model.joblib (%s); rebuilding.", exc)
+                self.wait_bundle = None
+                load_failed = True
         else:
             self.wait_bundle = None
 
         if SURGE_MODEL_PATH.exists():
-            self.surge_pipeline = joblib.load(SURGE_MODEL_PATH)
+            try:
+                self.surge_pipeline = joblib.load(SURGE_MODEL_PATH)
+            except Exception as exc:
+                logger.warning("Failed to load surge_classifier.joblib (%s); rebuilding.", exc)
+                self.surge_pipeline = None
+                load_failed = True
         else:
             self.surge_pipeline = None
 
         if METADATA_PATH.exists():
-            with open(METADATA_PATH, "r", encoding="utf-8") as fh:
-                self.metadata = json.load(fh)
+            try:
+                with open(METADATA_PATH, "r", encoding="utf-8") as fh:
+                    self.metadata = json.load(fh)
+            except Exception:
+                self.metadata = {}
         else:
             self.metadata = {}
+
+        return not load_failed
+
+    def _rebuild_compatible_artifacts(self) -> None:
+        """Retrain models in the current Python/scikit-learn environment after a pickle mismatch."""
+        try:
+            from train_surge_classifier import train_and_save_surge_classifier
+            from train_wait_time import train_and_save_wait_time_model
+
+            train_and_save_wait_time_model()
+            train_and_save_surge_classifier()
+        except Exception as exc:
+            logger.warning("Auto-retrain fallback skipped (%s); using queueing baseline.", exc)
+
+    def reload(self) -> None:
+        ok = self._try_load_artifacts()
+        if not ok and not self._rebuild_attempted:
+            self._rebuild_attempted = True
+            self._rebuild_compatible_artifacts()
+            self._try_load_artifacts()
 
     @staticmethod
     def baseline_estimate(
@@ -118,32 +162,36 @@ class WaitTimePredictor:
         ensemble_std = float(self.metadata.get("rmse_minutes", 1.5))
 
         if self.wait_bundle is not None:
-            raw_df = pd.DataFrame(
-                [
-                    {
-                        "people_waiting": people_waiting,
-                        "active_counters": max(1, active_counters),
-                        "avg_service_time_min": avg_service_time_min,
-                        "current_queue_length": current_queue_length,
-                        "hour_of_day": hour_of_day,
-                        "day_of_week": day_of_week,
-                        "historical_avg_wait_min": historical_avg_wait_min,
-                        "service_code": service_code,
-                        "priority": priority,
-                    }
-                ]
-            )
-            X = engineer_feature_frame(raw_df)
-            pipeline = self.wait_bundle["pipeline"]
-            ml_estimate = round(max(1.0, float(pipeline.predict(X)[0])), 1)
+            try:
+                raw_df = pd.DataFrame(
+                    [
+                        {
+                            "people_waiting": people_waiting,
+                            "active_counters": max(1, active_counters),
+                            "avg_service_time_min": avg_service_time_min,
+                            "current_queue_length": current_queue_length,
+                            "hour_of_day": hour_of_day,
+                            "day_of_week": day_of_week,
+                            "historical_avg_wait_min": historical_avg_wait_min,
+                            "service_code": service_code,
+                            "priority": priority,
+                        }
+                    ]
+                )
+                X = engineer_feature_frame(raw_df)
+                pipeline = self.wait_bundle["pipeline"]
+                ml_estimate = round(max(1.0, float(pipeline.predict(X)[0])), 1)
 
-            unc_pipe = self.wait_bundle.get("uncertainty_pipeline")
-            if unc_pipe is not None:
-                transformed = unc_pipe.named_steps["preprocessor"].transform(X)
-                rf = unc_pipe.named_steps["regressor"]
-                if hasattr(rf, "estimators_"):
-                    tree_preds = np.array([tree.predict(transformed)[0] for tree in rf.estimators_])
-                    ensemble_std = float(np.std(tree_preds))
+                unc_pipe = self.wait_bundle.get("uncertainty_pipeline")
+                if unc_pipe is not None:
+                    transformed = unc_pipe.named_steps["preprocessor"].transform(X)
+                    rf = unc_pipe.named_steps["regressor"]
+                    if hasattr(rf, "estimators_"):
+                        tree_preds = np.array([tree.predict(transformed)[0] for tree in rf.estimators_])
+                        ensemble_std = float(np.std(tree_preds))
+            except Exception as exc:
+                logger.warning("ML regressor predict fallback triggered (%s); using baseline.", exc)
+                ml_estimate = baseline_wait
 
         # Use queueing baseline as primary operational prediction until >= 30 real records exist
         predicted_wait = baseline_wait if is_experimental else ml_estimate
@@ -167,23 +215,26 @@ class WaitTimePredictor:
             predicted_wait_min=predicted_wait,
         )
         if self.surge_pipeline is not None and not is_experimental:
-            raw_df = pd.DataFrame(
-                [
-                    {
-                        "people_waiting": people_waiting,
-                        "active_counters": max(1, active_counters),
-                        "avg_service_time_min": avg_service_time_min,
-                        "current_queue_length": current_queue_length,
-                        "hour_of_day": hour_of_day,
-                        "day_of_week": day_of_week,
-                        "historical_avg_wait_min": historical_avg_wait_min,
-                        "service_code": service_code,
-                        "priority": priority,
-                    }
-                ]
-            )
-            X = engineer_feature_frame(raw_df)
-            congestion_level = str(self.surge_pipeline.predict(X)[0])
+            try:
+                raw_df = pd.DataFrame(
+                    [
+                        {
+                            "people_waiting": people_waiting,
+                            "active_counters": max(1, active_counters),
+                            "avg_service_time_min": avg_service_time_min,
+                            "current_queue_length": current_queue_length,
+                            "hour_of_day": hour_of_day,
+                            "day_of_week": day_of_week,
+                            "historical_avg_wait_min": historical_avg_wait_min,
+                            "service_code": service_code,
+                            "priority": priority,
+                        }
+                    ]
+                )
+                X = engineer_feature_frame(raw_df)
+                congestion_level = str(self.surge_pipeline.predict(X)[0])
+            except Exception as exc:
+                logger.warning("ML surge classifier fallback triggered (%s).", exc)
 
         return {
             "predicted_wait_min": predicted_wait,

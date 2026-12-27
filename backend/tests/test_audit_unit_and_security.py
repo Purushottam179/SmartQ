@@ -557,3 +557,38 @@ def test_integration_ai_insights_and_visitor_support_api(
     prompt_text = captured["json"]["contents"][-1]["parts"][0]["text"]
     assert '"operator_name"' not in prompt_text
     assert '"optimization"' not in prompt_text
+
+
+def test_unit_ml_predictor_recovers_from_cross_version_pickle_typeerror(monkeypatch):
+    import joblib
+    import predict as predict_mod
+
+    rebuild_calls = {"count": 0}
+
+    def broken_joblib_load(_path):
+        raise TypeError("Simulated cross-version sklearn/python pickle TypeError")
+
+    def noop_rebuild(self):
+        rebuild_calls["count"] += 1
+
+    monkeypatch.setattr(joblib, "load", broken_joblib_load)
+    monkeypatch.setattr(WaitTimePredictor, "_rebuild_compatible_artifacts", noop_rebuild)
+
+    # Must NOT raise TypeError during initialization when joblib.load fails
+    predictor = predict_mod.WaitTimePredictor()
+    assert rebuild_calls["count"] == 1
+    assert predictor.wait_bundle is None
+    assert predictor.surge_pipeline is None
+
+    res = predictor.predict(
+        people_waiting=10,
+        active_counters=2,
+        avg_service_time_min=5.0,
+        current_queue_length=6,
+        hour_of_day=11,
+        day_of_week=2,
+        historical_avg_wait_min=6.0,
+        real_samples_count=5,
+    )
+    assert res["predicted_wait_min"] > 0
+    assert res["is_experimental"] is True
